@@ -1,0 +1,79 @@
+name: Build CursedTroll iOS Dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-dylib:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch Dear ImGui v1.91.8
+        run: |
+          git clone --depth 1 --branch v1.91.8 https://github.com/ocornut/imgui.git third_party/imgui
+
+      - name: Build CursedTroll.dylib (arm64 iOS 15+)
+        run: |
+          mkdir -p build
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos -f clang++)
+
+          COMMON_FLAGS=(
+            -arch arm64
+            -isysroot "$SDK_PATH"
+            -mios-version-min=15.0
+            -std=c++20
+            -O2
+            -fPIC
+            -fobjc-arc
+            -Isrc
+            -Ithird_party/imgui
+            -Ithird_party/imgui/backends
+            -Wno-deprecated-declarations
+          )
+
+          OBJS=()
+          for src in \
+            third_party/imgui/imgui.cpp \
+            third_party/imgui/imgui_draw.cpp \
+            third_party/imgui/imgui_tables.cpp \
+            third_party/imgui/imgui_widgets.cpp; do
+            obj="build/$(basename "$src").o"
+            "$CLANG" "${COMMON_FLAGS[@]}" -c "$src" -o "$obj"
+            OBJS+=("$obj")
+          done
+
+          "$CLANG" "${COMMON_FLAGS[@]}" -x objective-c++ -c third_party/imgui/backends/imgui_impl_metal.mm -o build/imgui_impl_metal.o
+          OBJS+=(build/imgui_impl_metal.o)
+
+          for src in src/Il2CppBridge.mm src/GameFeatures.mm src/MenuUI.mm src/OverlayEntry.mm; do
+            obj="build/$(basename "$src").o"
+            "$CLANG" "${COMMON_FLAGS[@]}" -x objective-c++ -c "$src" -o "$obj"
+            OBJS+=("$obj")
+          done
+
+          "$CLANG" -arch arm64 -isysroot "$SDK_PATH" -mios-version-min=15.0 \
+            -dynamiclib -install_name "@rpath/CursedTroll.dylib" \
+            -framework Foundation \
+            -framework UIKit \
+            -framework QuartzCore \
+            -framework Metal \
+            -framework MetalKit \
+            -lc++ \
+            "${OBJS[@]}" \
+            -o build/CursedTroll.dylib
+
+          codesign --force --sign - build/CursedTroll.dylib
+          otool -L build/CursedTroll.dylib
+          file build/CursedTroll.dylib
+
+      - name: Upload CursedTroll.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CursedTroll-arm64-dylib
+          path: build/CursedTroll.dylib

@@ -1,0 +1,6 @@
+build/
+third_party/
+*.ipa
+*.dylib
+.DS_Store
+__pycache__/
