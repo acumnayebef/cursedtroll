@@ -4,7 +4,6 @@
 #import "imgui_internal.h"
 #import <UIKit/UIKit.h>
 #import <algorithm>
-#import <cctype>
 #import <cmath>
 #import <cstdio>
 #import <string>
@@ -40,17 +39,6 @@ void OpenTelegramUrl(const char* handle) {
     });
 }
 
-bool ContainsCaseInsensitive(const char* hay, const char* needle) {
-    if (!needle || needle[0] == '\0') return true;
-    if (!hay) return false;
-    std::string h(hay);
-    std::string n(needle);
-    for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return h.find(n) != std::string::npos;
-}
-
-// Draws a 3D beveled panel with drop shadow, vertical depth gradient, and top specular highlight
 void Draw3DCardBackground(ImDrawList* dl, ImVec2 pMin, ImVec2 pMax, float rounding, float alpha, ImU32 accentEdge = 0) {
     dl->AddRectFilled(
         ImVec2(pMin.x + 2.0f, pMin.y + 4.0f),
@@ -64,7 +52,6 @@ void Draw3DCardBackground(ImDrawList* dl, ImVec2 pMin, ImVec2 pMax, float roundi
         ScaleAlpha(kColCardBottom, alpha),
         ScaleAlpha(kColCardBottom, alpha));
 
-    // Subtle 3D rim border + top specular edge
     dl->AddRect(pMin, pMax, ScaleAlpha(IM_COL32(255, 255, 255, 24), alpha), rounding, 0, 1.0f);
     dl->AddLine(
         ImVec2(pMin.x + rounding, pMin.y + 1.0f),
@@ -72,7 +59,44 @@ void Draw3DCardBackground(ImDrawList* dl, ImVec2 pMin, ImVec2 pMax, float roundi
         ScaleAlpha(accentEdge ? accentEdge : kColSpecular, alpha), 1.4f);
 }
 
-// Draws an interactive rotating 3D wireframe cube emblem inside the header
+struct DynamicCard3D {
+    ImDrawListSplitter splitter;
+    ImVec2 pMin;
+    float width;
+    float rounding;
+    float alpha;
+    ImU32 accentEdge;
+};
+
+void Begin3DCard(DynamicCard3D& card, float rounding, float alpha, ImU32 accentEdge = 0) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    card.splitter.Split(dl, 2);
+    card.splitter.SetCurrentChannel(dl, 1);
+    card.pMin = ImGui::GetCursorScreenPos();
+    card.width = ImGui::GetContentRegionAvail().x;
+    card.rounding = rounding;
+    card.alpha = alpha;
+    card.accentEdge = accentEdge;
+
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Indent(8.0f);
+}
+
+void End3DCard(DynamicCard3D& card) {
+    ImGui::Unindent(8.0f);
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::EndGroup();
+
+    const float endY = ImGui::GetItemRectMax().y;
+    const ImVec2 pMax(card.pMin.x + card.width, endY);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    card.splitter.SetCurrentChannel(dl, 0);
+    Draw3DCardBackground(dl, card.pMin, pMax, card.rounding, card.alpha, card.accentEdge);
+    card.splitter.Merge(dl);
+}
+
 void DrawSpinning3DCube(ImDrawList* dl, ImVec2 center, float size, float t, float alpha) {
     static constexpr float kVerts[8][3] = {
         {-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
@@ -116,8 +140,8 @@ bool ToggleSwitch3D(const char* id, const char* label, const char* desc, bool* v
     ImGuiWindow* win = ImGui::GetCurrentWindow();
     if (!win || win->SkipItems) return false;
 
-    const float w = ImGui::GetContentRegionAvail().x;
-    const float h = desc ? 46.0f : 34.0f;
+    const float w = std::max(80.0f, ImGui::GetContentRegionAvail().x - 8.0f);
+    const float h = desc ? 46.0f : 36.0f;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const ImRect bb(pos, ImVec2(pos.x + w, pos.y + h));
 
@@ -130,19 +154,17 @@ bool ToggleSwitch3D(const char* id, const char* label, const char* desc, bool* v
     if (pressed) *v = !(*v);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float padX = 10.0f;
-    if (hovered) {
+    const float padX = 6.0f;
+    if (hovered || held) {
         dl->AddRectFilled(bb.Min, bb.Max, ScaleAlpha(IM_COL32(255, 255, 255, 14), alpha), 9.0f);
     }
 
-    // Label + description
-    const float textY = desc ? (pos.y + 7.0f) : (pos.y + (h - ImGui::GetFontSize()) * 0.5f);
+    const float textY = desc ? (pos.y + 6.0f) : (pos.y + (h - ImGui::GetFontSize()) * 0.5f);
     dl->AddText(ImVec2(pos.x + padX, textY), ScaleAlpha(*v ? kColTextPrimary : IM_COL32(210, 218, 232, 235), alpha), label);
     if (desc) {
         dl->AddText(ImVec2(pos.x + padX, textY + 18.0f), ScaleAlpha(kColTextMuted, alpha), desc);
     }
 
-    // 3D pill track
     const float trackW = 42.0f;
     const float trackH = 22.0f;
     const ImVec2 trMin(pos.x + w - trackW - padX, pos.y + (h - trackH) * 0.5f);
@@ -162,6 +184,7 @@ bool ToggleSwitch3D(const char* id, const char* label, const char* desc, bool* v
 }
 
 bool Slider3D(const char* label, float* val, float vmin, float vmax, const char* fmt, float alpha) {
+    const float avail = std::max(80.0f, ImGui::GetContentRegionAvail().x - 8.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, ScaleAlpha(kColTextMuted, alpha));
     ImGui::TextUnformatted(label);
     ImGui::PopStyleColor();
@@ -169,14 +192,16 @@ bool Slider3D(const char* label, float* val, float vmin, float vmax, const char*
     char buf[32];
     std::snprintf(buf, sizeof(buf), fmt, *val);
     const float textW = ImGui::CalcTextSize(buf).x;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - textW));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - textW - 10.0f));
     ImGui::PushStyleColor(ImGuiCol_Text, ScaleAlpha(kColAccent, alpha));
     ImGui::TextUnformatted(buf);
     ImGui::PopStyleColor();
 
     std::string hidden = std::string("##") + label;
-    ImGui::SetNextItemWidth(-1.0f);
-    return ImGui::SliderFloat(hidden.c_str(), val, vmin, vmax, "");
+    ImGui::SetNextItemWidth(avail);
+    const bool changed = ImGui::SliderFloat(hidden.c_str(), val, vmin, vmax, "");
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    return changed;
 }
 
 } // namespace
@@ -190,8 +215,20 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
         state.menuAnimProgress = std::max(0.0f, state.menuAnimProgress - dt * speed);
     }
 
-    // Draggable floating toggle pill ("CT")
-    ImGui::SetNextWindowPos(ImVec2(18.0f, std::max(64.0f, dispH * 0.14f)), ImGuiCond_FirstUseEver);
+    // Draggable + tappable floating toggle pill
+    static bool sPillInit = false;
+    static ImVec2 sPillPos(18.0f, 90.0f);
+    static bool sPillDragging = false;
+    static ImVec2 sPillDragStart(0.0f, 0.0f);
+
+    if (!sPillInit) {
+        sPillPos = ImVec2(18.0f, std::max(64.0f, dispH * 0.14f));
+        sPillInit = true;
+    }
+    sPillPos.x = Math::Clamp(sPillPos.x, 8.0f, std::max(8.0f, dispW - 62.0f));
+    sPillPos.y = Math::Clamp(sPillPos.y, 14.0f, std::max(14.0f, dispH - 68.0f));
+
+    ImGui::SetNextWindowPos(sPillPos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(54.0f, 54.0f), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 27.0f);
@@ -199,20 +236,33 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
     ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 0));
 
     ImGuiWindowFlags pillFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
+                                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse |
+                                 ImGuiWindowFlags_NoMove;
     if (ImGui::Begin("##CT_TogglePill", nullptr, pillFlags)) {
-        const ImVec2 pMin = ImGui::GetWindowPos();
-        const ImVec2 pMax = ImVec2(pMin.x + 54.0f, pMin.y + 54.0f);
-        const ImVec2 center = ImVec2((pMin.x + pMax.x) * 0.5f, (pMin.y + pMax.y) * 0.5f);
+        const ImVec2 center = ImVec2(sPillPos.x + 27.0f, sPillPos.y + 27.0f);
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
         dl->AddCircleFilled(ImVec2(center.x, center.y + 3.0f), 24.0f, IM_COL32(0, 0, 0, 145), 32);
         dl->AddCircleFilled(center, 23.0f, state.menuVisible ? IM_COL32(25, 36, 54, 245) : IM_COL32(15, 18, 28, 238), 32);
         dl->AddCircle(center, 23.0f, state.menuVisible ? kColAccent : IM_COL32(120, 200, 255, 110), 32, 1.8f);
-
         DrawSpinning3DCube(dl, center, 10.5f, elapsed, 0.95f);
 
-        if (ImGui::InvisibleButton("##CT_PillBtn", ImVec2(54.0f, 54.0f))) {
+        ImGui::InvisibleButton("##CT_PillBtn", ImVec2(54.0f, 54.0f));
+        if (ImGui::IsItemActivated()) {
+            sPillDragging = false;
+            sPillDragStart = sPillPos;
+        }
+        if (ImGui::IsItemActive()) {
+            const ImVec2 delta = ImGui::GetMouseDragDelta(0, 0.0f);
+            if (std::fabs(delta.x) > 6.0f || std::fabs(delta.y) > 6.0f) {
+                sPillDragging = true;
+            }
+            if (sPillDragging) {
+                sPillPos.x = Math::Clamp(sPillDragStart.x + delta.x, 8.0f, std::max(8.0f, dispW - 62.0f));
+                sPillPos.y = Math::Clamp(sPillDragStart.y + delta.y, 14.0f, std::max(14.0f, dispH - 68.0f));
+            }
+        }
+        if (ImGui::IsItemDeactivated() && !sPillDragging) {
             state.menuVisible = !state.menuVisible;
         }
     }
@@ -243,11 +293,27 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
     const float scale = Math::Lerp(0.86f, 1.0f, eased);
     const float slideY = Math::Lerp(28.0f, 0.0f, eased);
 
-    const float baseW = std::min(560.0f, dispW * 0.88f);
-    const float baseH = std::min(370.0f, dispH * 0.82f);
+    const float baseW = std::min(580.0f, dispW * 0.90f);
+    const float baseH = std::min(370.0f, dispH * 0.84f);
     const float curW = baseW * scale;
     const float curH = baseH * scale;
     const ImVec2 winPos((dispW - curW) * 0.5f, (dispH - curH) * 0.5f + slideY);
+
+    // Dim backdrop & close menu if tapping outside main window & pill
+    ImGui::GetBackgroundDrawList()->AddRectFilled(
+        ImVec2(0.0f, 0.0f), ImVec2(dispW, dispH),
+        ScaleAlpha(IM_COL32(4, 6, 12, 115), alpha));
+
+    if (state.menuVisible && ImGui::IsMouseClicked(0)) {
+        const ImVec2 mp = ImGui::GetMousePos();
+        const bool insideMenu = (mp.x >= winPos.x && mp.x <= winPos.x + curW &&
+                                 mp.y >= winPos.y && mp.y <= winPos.y + curH);
+        const bool insidePill = (mp.x >= sPillPos.x - 4.0f && mp.x <= sPillPos.x + 58.0f &&
+                                 mp.y >= sPillPos.y - 4.0f && mp.y <= sPillPos.y + 58.0f);
+        if (!insideMenu && !insidePill) {
+            state.menuVisible = false;
+        }
+    }
 
     ImGui::SetNextWindowPos(winPos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(curW, curH), ImGuiCond_Always);
@@ -267,7 +333,6 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
         const ImVec2 pMin = ImGui::GetWindowPos();
         const ImVec2 pMax = ImVec2(pMin.x + curW, pMin.y + curH);
 
-        // Outer 3D drop shadow + main dark glass body
         dl->AddRectFilled(ImVec2(pMin.x + 4.0f, pMin.y + 8.0f),
                           ImVec2(pMax.x + 4.0f, pMax.y + 10.0f),
                           ScaleAlpha(IM_COL32(0, 0, 0, 175), alpha), 16.0f);
@@ -285,7 +350,6 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
         dl->AddText(ImVec2(pMin.x + 52.0f, pMin.y + 15.0f), ScaleAlpha(kColTextPrimary, alpha), "CURSED TROLL");
         dl->AddText(ImVec2(pMin.x + 52.0f, pMin.y + 31.0f), ScaleAlpha(kColTextMuted, alpha), state.runtimeSummary.c_str());
 
-        // Close button
         ImGui::SetCursorScreenPos(ImVec2(pMax.x - 42.0f, pMin.y + 14.0f));
         if (ImGui::Button("X##CloseMenu", ImVec2(28.0f, 26.0f))) {
             state.menuVisible = false;
@@ -296,8 +360,7 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
                     ImVec2(pMax.x - 14.0f, pMin.y + headerH + 6.0f),
                     ScaleAlpha(IM_COL32(255, 255, 255, 20), alpha), 1.0f);
 
-        // Body: left 3D navigation rail + right scrollable content
-        const float navW = 118.0f;
+        const float navW = 114.0f;
         const float contentH = curH - headerH - 26.0f;
 
         ImGui::BeginChild("##NavRail", ImVec2(navW, contentH), false);
@@ -307,7 +370,7 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
         for (int i = 0; i < 6; ++i) {
             const bool active = (state.activeTab == i);
             const ImVec2 bPos = ImGui::GetCursorScreenPos();
-            const ImVec2 bSize(navW - 6.0f, 36.0f);
+            const ImVec2 bSize(navW - 6.0f, 38.0f);
             if (active) {
                 Draw3DCardBackground(dl, bPos, ImVec2(bPos.x + bSize.x, bPos.y + bSize.y), 9.0f, alpha, kColAccent);
                 dl->AddRectFilled(ImVec2(bPos.x + 2.0f, bPos.y + 8.0f),
@@ -329,15 +392,10 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
         ImGui::SameLine();
 
         ImGui::BeginChild("##TabBody", ImVec2(0.0f, contentH), false);
-        const ImVec2 cardMin = ImGui::GetCursorScreenPos();
-        const float availW = ImGui::GetContentRegionAvail().x;
 
         if (state.activeTab == 0) {
-            // PLAYER TAB
-            const ImVec2 cMax(cardMin.x + availW, cardMin.y + 265.0f);
-            Draw3DCardBackground(dl, cardMin, cMax, 12.0f, alpha);
-            ImGui::Indent(6.0f);
-            ImGui::Dummy(ImVec2(0, 4));
+            DynamicCard3D card;
+            Begin3DCard(card, 12.0f, alpha);
             ToggleSwitch3D("##spd", "Speed Multiplier", "Boost survivor & enemy walk/sprint speed", &state.speedEnabled, alpha);
             if (state.speedEnabled) {
                 Slider3D("Speed Factor", &state.speedMultiplier, 1.0f, 5.0f, "%.1fx", alpha);
@@ -352,13 +410,10 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
             }
             ToggleSwitch3D("##god", "God Mode", "Block local player caught/hit flags", &state.godModeEnabled, alpha);
             ToggleSwitch3D("##trap", "Anti Bear Trap", "Force bear traps closed on map", &state.antiBearTrapEnabled, alpha);
-            ImGui::Unindent(6.0f);
+            End3DCard(card);
         } else if (state.activeTab == 1) {
-            // ESP TAB
-            const ImVec2 cMax(cardMin.x + availW, cardMin.y + 310.0f);
-            Draw3DCardBackground(dl, cardMin, cMax, 12.0f, alpha);
-            ImGui::Indent(6.0f);
-            ImGui::Dummy(ImVec2(0, 4));
+            DynamicCard3D card;
+            Begin3DCard(card, 12.0f, alpha);
             ToggleSwitch3D("##espMaster", "2D ESP Overlay", "Draw boxes, snaplines & distances on screen", &state.espEnabled, alpha);
             ToggleSwitch3D("##espEnemy", "Show Enemies (Granny / Grandpa)", nullptr, &state.espEnemies, alpha);
             ToggleSwitch3D("##espPly", "Show Other Players", nullptr, &state.espPlayers, alpha);
@@ -368,101 +423,98 @@ void MenuUI::Render(ModState& state, float dispW, float dispH, float dt, float e
             ToggleSwitch3D("##espDist", "Show Distance (m)", nullptr, &state.espDistance, alpha);
             Slider3D("Item ESP Max Distance", &state.espItemMaxDist, 10.0f, 120.0f, "%.0f m", alpha);
             ToggleSwitch3D("##itemOutline", "Native Item Outline Glow", "Enable game ItemToggleOutline on all items", &state.itemOutlineEnabled, alpha);
-            ImGui::Unindent(6.0f);
+            End3DCard(card);
         } else if (state.activeTab == 2) {
-            // ITEMS TAB
-            const ImVec2 cMax(cardMin.x + availW, cardMin.y + 68.0f);
-            Draw3DCardBackground(dl, cardMin, cMax, 12.0f, alpha);
-            ImGui::Indent(6.0f);
-            ImGui::Dummy(ImVec2(0, 4));
-            ImGui::SetNextItemWidth(availW - 150.0f);
-            ImGui::InputTextWithHint("##itemSearch", "Search items...", state.itemSearchBuf, sizeof(state.itemSearchBuf));
-            ImGui::SameLine();
-            if (ImGui::Button("Bring All Keys", ImVec2(128.0f, 26.0f))) {
+            // ITEMS TAB — category filter buttons + Bring All Keys + scrollable list
+            static int sItemCatFilter = -1; // -1 = All
+            DynamicCard3D topCard;
+            Begin3DCard(topCard, 12.0f, alpha);
+            if (ImGui::Button("Bring All Keys Near Me", ImVec2(-8.0f, 30.0f))) {
                 state.pendingBringAllKeys = true;
             }
-            ImGui::Unindent(6.0f);
-            ImGui::Dummy(ImVec2(0, 8));
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            struct CatBtn { const char* label; int cat; };
+            static constexpr CatBtn kCats[] = {
+                {"All", -1}, {"Keys", 0}, {"Weapons", 1}, {"Tools", 2}, {"Escape", 3}, {"Other", 4}
+            };
+            for (int c = 0; c < 6; ++c) {
+                if (c > 0 && c != 3) ImGui::SameLine();
+                const bool sel = (sItemCatFilter == kCats[c].cat);
+                if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ScaleAlpha(kColAccent, alpha * 0.85f));
+                if (ImGui::Button(kCats[c].label, ImVec2(76.0f, 26.0f))) {
+                    sItemCatFilter = kCats[c].cat;
+                }
+                if (sel) ImGui::PopStyleColor();
+            }
+            End3DCard(topCard);
+            ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
-            ImGui::BeginChild("##ItemScroll", ImVec2(0.0f, 0.0f), false);
             for (std::size_t id = 1; id < Offsets::kPickUpObjectCount; ++id) {
-                const char* name = Offsets::GetPickUpObjectName(static_cast<std::uint8_t>(id));
-                if (!ContainsCaseInsensitive(name, state.itemSearchBuf)) continue;
+                const auto u8id = static_cast<std::uint8_t>(id);
+                if (sItemCatFilter >= 0 && static_cast<int>(Offsets::GetPickUpCategory(u8id)) != sItemCatFilter) {
+                    continue;
+                }
+                const char* name = Offsets::GetPickUpObjectName(u8id);
 
                 const ImVec2 rMin = ImGui::GetCursorScreenPos();
-                const float rowW = ImGui::GetContentRegionAvail().x;
-                const ImVec2 rMax(rMin.x + rowW, rMin.y + 32.0f);
-                Draw3DCardBackground(dl, rMin, rMax, 8.0f, alpha);
+                const float rowW = ImGui::GetContentRegionAvail().x - 4.0f;
+                const ImVec2 rMax(rMin.x + rowW, rMin.y + 34.0f);
+                Draw3DCardBackground(ImGui::GetWindowDrawList(), rMin, rMax, 8.0f, alpha);
 
-                dl->AddText(ImVec2(rMin.x + 10.0f, rMin.y + 8.0f), ScaleAlpha(kColTextPrimary, alpha), name);
-                ImGui::SetCursorScreenPos(ImVec2(rMax.x - 86.0f, rMin.y + 4.0f));
+                ImGui::GetWindowDrawList()->AddText(
+                    ImVec2(rMin.x + 10.0f, rMin.y + 9.0f),
+                    ScaleAlpha(kColTextPrimary, alpha), name);
+                ImGui::SetCursorScreenPos(ImVec2(rMax.x - 86.0f, rMin.y + 5.0f));
                 char btnId[32];
                 std::snprintf(btnId, sizeof(btnId), "Spawn##it%zu", id);
                 if (ImGui::Button(btnId, ImVec2(76.0f, 24.0f))) {
                     state.pendingSpawnItemId = static_cast<int>(id);
                 }
-                ImGui::SetCursorScreenPos(ImVec2(rMin.x, rMax.y + 5.0f));
+                ImGui::SetCursorScreenPos(ImVec2(rMin.x, rMax.y + 6.0f));
                 ImGui::Dummy(ImVec2(0, 0));
             }
-            ImGui::EndChild();
         } else if (state.activeTab == 3) {
-            // COMBAT & AI TAB
-            const ImVec2 cMax(cardMin.x + availW, cardMin.y + 170.0f);
-            Draw3DCardBackground(dl, cardMin, cMax, 12.0f, alpha);
-            ImGui::Indent(6.0f);
-            ImGui::Dummy(ImVec2(0, 4));
+            DynamicCard3D card;
+            Begin3DCard(card, 12.0f, alpha);
             ToggleSwitch3D("##infSg", "Infinite Shotgun Ammo", "Keep ShotgunManager loaded every frame", &state.infShotgunAmmo, alpha);
             ToggleSwitch3D("##infCb", "Infinite Crossbow / No Cooldown", "Keep syringe loaded & reset fire state", &state.infCrossbowAmmo, alpha);
             ToggleSwitch3D("##blindAi", "Blind Granny & Grandpa AI", "Zero EnemyEye & EnemyEyeGrandpa sight range", &state.blindEnemyAI, alpha);
-            ImGui::Unindent(6.0f);
+            End3DCard(card);
         } else if (state.activeTab == 4) {
-            // VISUALS TAB
-            const ImVec2 cMax(cardMin.x + availW, cardMin.y + 205.0f);
-            Draw3DCardBackground(dl, cardMin, cMax, 12.0f, alpha);
-            ImGui::Indent(6.0f);
-            ImGui::Dummy(ImVec2(0, 4));
+            DynamicCard3D card;
+            Begin3DCard(card, 12.0f, alpha);
             ToggleSwitch3D("##fovOn", "Custom Camera FOV", "Override main camera field of view", &state.fovEnabled, alpha);
             if (state.fovEnabled) {
                 Slider3D("FOV Degrees", &state.customFov, 60.0f, 120.0f, "%.0f deg", alpha);
             }
             ToggleSwitch3D("##noFog", "Remove Fog", "Disable RenderSettings fog & density", &state.noFogEnabled, alpha);
             ToggleSwitch3D("##noShake", "No Camera Shake", "Zero ShakePlayerCam duration & magnitude", &state.noCamShakeEnabled, alpha);
-            ImGui::Unindent(6.0f);
+            End3DCard(card);
         } else if (state.activeTab == 5) {
-            // CREATORS TAB
-            const ImVec2 card1Min = cardMin;
-            const ImVec2 card1Max(card1Min.x + availW, card1Min.y + 104.0f);
-            Draw3DCardBackground(dl, card1Min, card1Max, 12.0f, alpha, kColAccent);
-
-            dl->AddCircleFilled(ImVec2(card1Min.x + 28.0f, card1Min.y + 34.0f), 16.0f, ScaleAlpha(kColAccentSoft, alpha), 24);
-            dl->AddCircle(ImVec2(card1Min.x + 28.0f, card1Min.y + 34.0f), 16.0f, ScaleAlpha(kColAccent, alpha), 24, 1.4f);
-            dl->AddText(ImVec2(card1Min.x + 21.0f, card1Min.y + 26.0f), ScaleAlpha(kColAccent, alpha), "TG");
-
-            dl->AddText(ImVec2(card1Min.x + 56.0f, card1Min.y + 18.0f), ScaleAlpha(kColTextPrimary, alpha), "@xantapers");
-            dl->AddText(ImVec2(card1Min.x + 56.0f, card1Min.y + 38.0f), ScaleAlpha(kColTextMuted, alpha),
-                        "Лучшие читы и моды на iOS в этом ТГК");
-            ImGui::SetCursorScreenPos(ImVec2(card1Min.x + 56.0f, card1Min.y + 64.0f));
-            if (ImGui::Button("Open @xantapers##tg1", ImVec2(170.0f, 28.0f))) {
+            DynamicCard3D c1;
+            Begin3DCard(c1, 12.0f, alpha, kColAccent);
+            ImGui::TextColored(ImVec4(0.28f, 0.81f, 1.0f, alpha), "@xantapers");
+            ImGui::TextWrapped("Лучшие читы и моды на iOS в этом ТГК");
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            if (ImGui::Button("Open @xantapers##tg1", ImVec2(180.0f, 30.0f))) {
                 OpenTelegramUrl("xantapers");
             }
+            End3DCard(c1);
 
-            const ImVec2 card2Min(cardMin.x, card1Max.y + 12.0f);
-            const ImVec2 card2Max(card2Min.x + availW, card2Min.y + 104.0f);
-            Draw3DCardBackground(dl, card2Min, card2Max, 12.0f, alpha, kColViolet);
+            ImGui::Dummy(ImVec2(0.0f, 10.0f));
 
-            dl->AddCircleFilled(ImVec2(card2Min.x + 28.0f, card2Min.y + 34.0f), 16.0f, ScaleAlpha(IM_COL32(154, 118, 255, 50), alpha), 24);
-            dl->AddCircle(ImVec2(card2Min.x + 28.0f, card2Min.y + 34.0f), 16.0f, ScaleAlpha(kColViolet, alpha), 24, 1.4f);
-            dl->AddText(ImVec2(card2Min.x + 19.0f, card2Min.y + 26.0f), ScaleAlpha(kColViolet, alpha), "IPA");
-
-            dl->AddText(ImVec2(card2Min.x + 56.0f, card2Min.y + 18.0f), ScaleAlpha(kColTextPrimary, alpha), "@carboniosdev");
-            dl->AddText(ImVec2(card2Min.x + 56.0f, card2Min.y + 38.0f), ScaleAlpha(kColTextMuted, alpha),
-                        "Интересные IPA файлы и релизы для iOS");
-            ImGui::SetCursorScreenPos(ImVec2(card2Min.x + 56.0f, card2Min.y + 64.0f));
-            if (ImGui::Button("Open @carboniosdev##tg2", ImVec2(170.0f, 28.0f))) {
+            DynamicCard3D c2;
+            Begin3DCard(c2, 12.0f, alpha, kColViolet);
+            ImGui::TextColored(ImVec4(0.60f, 0.46f, 1.0f, alpha), "@carboniosdev");
+            ImGui::TextWrapped("Интересные IPA файлы и релизы для iOS");
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            if (ImGui::Button("Open @carboniosdev##tg2", ImVec2(180.0f, 30.0f))) {
                 OpenTelegramUrl("carboniosdev");
             }
+            End3DCard(c2);
         }
 
+        ImGui::Dummy(ImVec2(0.0f, 14.0f));
         ImGui::EndChild();
     }
     ImGui::End();

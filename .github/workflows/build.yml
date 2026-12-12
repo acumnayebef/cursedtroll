@@ -60,6 +60,7 @@ jobs:
           "$CLANG" -arch arm64 -isysroot "$SDK_PATH" -mios-version-min=15.0 \
             -dynamiclib -install_name "@rpath/CursedTroll.dylib" \
             -framework Foundation \
+            -framework CoreText \
             -framework UIKit \
             -framework QuartzCore \
             -framework Metal \

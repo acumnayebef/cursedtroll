@@ -4,10 +4,12 @@
 #import "imgui.h"
 #import "imgui_internal.h"
 #import "imgui_impl_metal.h"
+#import <CoreText/CoreText.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <cfloat>
 #import <cmath>
 
 @interface CTImGuiOverlayView : MTKView <MTKViewDelegate>
@@ -21,6 +23,12 @@
     CFTimeInterval _lastTime;
     CFTimeInterval _startTime;
     BOOL _imguiReady;
+
+    // Touch drag-scrolling & hover cleanup tracking
+    CGPoint _touchStartPt;
+    CGPoint _lastTouchPt;
+    BOOL _isDraggingScroll;
+    BOOL _clearHoverNextFrame;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame device:(id<MTLDevice>)device {
@@ -52,7 +60,7 @@
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;
 
-    // Load Cyrillic-capable system font fallback so Russian labels in Creators tab render cleanly
+    // Load Cyrillic-capable iOS system font via CoreText URL lookup
     ImFontConfig cfg;
     cfg.SizePixels = 15.0f;
     cfg.OversampleH = 2;
@@ -63,17 +71,36 @@
         0,
     };
 
-    const char* fontPaths[] = {
-        "/System/Library/Fonts/Core/Helvetica.ttc",
-        "/System/Library/Fonts/CoreAddition/Arial.ttf",
-        "/System/Library/Fonts/LanguageSupport/PingFang.ttc"
-    };
     bool loadedFont = false;
-    for (const char* path : fontPaths) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:[NSString stringWithUTF8String:path]]) {
-            if (io.Fonts->AddFontFromFileTTF(path, 15.0f, &cfg, ranges)) {
-                loadedFont = true;
-                break;
+    CTFontRef sysFont = (__bridge CTFontRef)[UIFont systemFontOfSize:15.0];
+    if (sysFont) {
+        CFURLRef urlRef = static_cast<CFURLRef>(CTFontCopyAttribute(sysFont, kCTFontURLAttribute));
+        if (urlRef) {
+            NSURL* fontURL = CFBridgingRelease(urlRef);
+            if (fontURL.isFileURL && fontURL.path) {
+                const char* utf8Path = [fontURL.path UTF8String];
+                if (utf8Path && [[NSFileManager defaultManager] fileExistsAtPath:fontURL.path]) {
+                    if (io.Fonts->AddFontFromFileTTF(utf8Path, 15.0f, &cfg, ranges)) {
+                        loadedFont = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!loadedFont) {
+        const char* fontPaths[] = {
+            "/System/Library/Fonts/Core/HelveticaNeue.ttc",
+            "/System/Library/Fonts/Core/Helvetica.ttc",
+            "/System/Library/Fonts/CoreAddition/Arial.ttf",
+            "/System/Library/Fonts/LanguageSupport/PingFang.ttc"
+        };
+        for (const char* path : fontPaths) {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:[NSString stringWithUTF8String:path]]) {
+                if (io.Fonts->AddFontFromFileTTF(path, 15.0f, &cfg, ranges)) {
+                    loadedFont = true;
+                    break;
+                }
             }
         }
     }
@@ -86,6 +113,10 @@
     style.WindowRounding = 14.0f;
     style.FrameRounding = 8.0f;
     style.GrabRounding = 8.0f;
+    style.GrabMinSize = 20.0f;
+    style.ScrollbarSize = 8.0f;
+    style.ScrollbarRounding = 4.0f;
+    style.TouchExtraPadding = ImVec2(4.0f, 4.0f);
     style.Colors[ImGuiCol_FrameBg] = ImVec4(0.11f, 0.13f, 0.19f, 0.90f);
     style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.16f, 0.20f, 0.28f, 0.95f);
     style.Colors[ImGuiCol_Button] = ImVec4(0.16f, 0.48f, 0.72f, 0.75f);
@@ -99,47 +130,90 @@
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
     if (!_imguiReady) return nil;
     ImGuiIO& io = ImGui::GetIO();
-    // Forward touch position before ImGui evaluates WantsCaptureMouse
     io.AddMousePosEvent(static_cast<float>(point.x), static_cast<float>(point.y));
 
     if (_state.menuVisible) {
         return self;
     }
 
-    // Check if touch lands near the draggable toggle pill area or ImGui active windows
     for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
         if (!w || !w->Active || w->Hidden) continue;
-        if (point.x >= w->Pos.x - 8.0f && point.x <= w->Pos.x + w->Size.x + 8.0f &&
-            point.y >= w->Pos.y - 8.0f && point.y <= w->Pos.y + w->Size.y + 8.0f) {
+        if (point.x >= w->Pos.x - 10.0f && point.x <= w->Pos.x + w->Size.x + 10.0f &&
+            point.y >= w->Pos.y - 10.0f && point.y <= w->Pos.y + w->Size.y + 10.0f) {
             return self;
         }
     }
     return nil; // Pass through to Unity
 }
 
-- (void)updateTouchPoint:(NSSet<UITouch*>*)touches pressed:(BOOL)pressed {
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     UITouch* touch = [touches anyObject];
     if (!touch) return;
     CGPoint pt = [touch locationInView:self];
+    _touchStartPt = pt;
+    _lastTouchPt = pt;
+    _isDraggingScroll = NO;
+    _clearHoverNextFrame = NO;
+
     ImGuiIO& io = ImGui::GetIO();
     io.AddMousePosEvent(static_cast<float>(pt.x), static_cast<float>(pt.y));
-    io.AddMouseButtonEvent(0, pressed);
-}
-
-- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-    [self updateTouchPoint:touches pressed:YES];
+    io.AddMouseButtonEvent(0, true);
 }
 
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-    [self updateTouchPoint:touches pressed:YES];
+    UITouch* touch = [touches anyObject];
+    if (!touch) return;
+    CGPoint pt = [touch locationInView:self];
+    const float dy = static_cast<float>(pt.y - _lastTouchPt.y);
+    const float totalDy = static_cast<float>(std::fabs(pt.y - _touchStartPt.y));
+    const float totalDx = static_cast<float>(std::fabs(pt.x - _touchStartPt.x));
+    _lastTouchPt = pt;
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(static_cast<float>(pt.x), static_cast<float>(pt.y));
+
+    // Finger drag-scrolling when menu is open and user is not dragging a horizontal slider/pill
+    if (_state.menuVisible && !_isDraggingScroll) {
+        // Only start scroll-drag if predominantly vertical and no slider/scrollbar is actively held
+        if (totalDy > 10.0f && totalDy >= totalDx * 0.8f) {
+            ImGuiContext* ctx = ImGui::GetCurrentContext();
+            const bool isDraggingSliderOrScroll = (ctx && ctx->ActiveId != 0 &&
+                (ctx->ActiveIdWindow == nullptr ||
+                 std::strstr(ctx->ActiveIdWindow->Name, "TabBody") == nullptr));
+            if (!isDraggingSliderOrScroll) {
+                // Check if active item is a slider float (not a toggle/button)
+                if (!ImGui::IsAnyItemActive() || totalDy > 14.0f) {
+                    _isDraggingScroll = YES;
+                    io.AddMouseButtonEvent(0, false); // Release click so lift doesn't toggle switches
+                }
+            }
+        }
+    }
+
+    if (_isDraggingScroll && _state.menuVisible) {
+        io.AddMouseWheelEvent(0.0f, dy / 14.0f);
+    }
 }
 
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-    [self updateTouchPoint:touches pressed:NO];
+    UITouch* touch = [touches anyObject];
+    ImGuiIO& io = ImGui::GetIO();
+    if (touch) {
+        CGPoint pt = [touch locationInView:self];
+        io.AddMousePosEvent(static_cast<float>(pt.x), static_cast<float>(pt.y));
+    }
+    if (!_isDraggingScroll) {
+        io.AddMouseButtonEvent(0, false);
+    }
+    _isDraggingScroll = NO;
+    _clearHoverNextFrame = YES;
 }
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
-    [self updateTouchPoint:touches pressed:NO];
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMouseButtonEvent(0, false);
+    _isDraggingScroll = NO;
+    _clearHoverNextFrame = YES;
 }
 
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {
@@ -177,6 +251,11 @@
     _menu.Render(_state, static_cast<float>(pts.width), static_cast<float>(pts.height), dt, elapsed);
 
     ImGui::Render();
+
+    if (_clearHoverNextFrame) {
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        _clearHoverNextFrame = NO;
+    }
 
     id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:rpd];
     ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cmdBuf, enc);
