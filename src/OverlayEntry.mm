@@ -2,6 +2,7 @@
 #import "MenuUI.h"
 #import "ModState.h"
 #import "imgui.h"
+#import "imgui_internal.h"
 #import "imgui_impl_metal.h"
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
